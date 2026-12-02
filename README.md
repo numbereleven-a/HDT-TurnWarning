@@ -1,11 +1,13 @@
 # Turn Warning
 
-> [!WARNING]
-> **Hearthstone Deck Tracker (HDT) is ending plugin support on November 30, 2026.**
+[**Русская версия**](README.ru.md)
+
+> [!IMPORTANT]
+> **Hearthstone Deck Tracker (HDT) ended official plugin support on November 30, 2026.**
 >
-> Starting on that date, HDT will no longer load installed plugins or allow new plugins to be installed.
+> Because HDT 1.61+ no longer loads plugins on its own, this plugin now works together with **[HDT-Plugin-Loader](https://github.com/numbereleven-a/HDT-Plugin-Loader)** (portable launcher for Windows x64, no admin rights required).
 >
-> [Read HearthSim’s official announcement](https://help.hearthsim.net/en/articles/18470784-what-s-changing-about-plugins-in-hdt)
+> [Download HDT-Plugin-Loader](https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/latest) · [Read HearthSim's official announcement](https://help.hearthsim.net/en/articles/18470784-what-s-changing-about-plugins-in-hdt)
 
 Never miss the start of a Battlegrounds match or Recruit phase while Hearthstone is minimized or behind another window.
 
@@ -36,7 +38,7 @@ Pending and visible warnings are cancelled when they are no longer relevant, inc
 
 ## Configuration
 
-Open the settings from `Plugins -> Turn Warning` in HDT, or use the `Settings` button in HDT's plugin list.
+Open the settings from `PLUGINS -> Turn Warning` in HDT (or `PLUGINS -> Manage Plugins... -> TurnWarning -> Settings`).
 
 Available options include:
 
@@ -55,32 +57,23 @@ Available options include:
 
 Sound is disabled by default. Custom sounds must be uncompressed PCM WAV files no larger than 5 MB or 10 seconds, with mono or stereo audio at 8-96 kHz and 8, 16, 24, or 32 bits. If the selected file is missing or invalid, TurnWarning immediately falls back to the Windows system sound and does not delay the notification.
 
-## Installation
+## Installation (HDT 1.61+)
 
-### From a release ZIP
+Because official plugin support was removed from Hearthstone Deck Tracker on November 30, 2026, install and run this plugin together with **[HDT-Plugin-Loader](https://github.com/numbereleven-a/HDT-Plugin-Loader)**:
 
 1. Download `TurnWarning.zip` from the [latest release](https://github.com/numbereleven-a/HDT-TurnWarning/releases/latest).
-2. Open HDT and go to `Options -> Tracker -> Plugins`.
-3. Drag and drop the ZIP file onto the plugins page, or use HDT's plugin installation control if available.
-4. Enable Turn Warning and restart HDT if requested.
+2. Extract `TurnWarning.dll` into `%AppData%\HearthstoneDeckTracker\Plugins` (or `%AppData%\HearthstoneDeckTracker\Plugins\TurnWarning`).
+3. Download and extract **[HDT-Plugin-Loader](https://github.com/numbereleven-a/HDT-Plugin-Loader/releases/latest)** into any convenient folder.
+4. Launch HDT via `HDT-Plugin-Loader.exe` and configure Turn Warning from the **`PLUGINS`** menu in HDT's top bar.
 
-### Manual installation
-
-1. Close HDT.
-2. Create `%AppData%\HearthstoneDeckTracker\Plugins\TurnWarning`.
-3. Copy `TurnWarning.dll` into that folder.
-4. Start HDT and enable Turn Warning under `Options -> Tracker -> Plugins`.
-
-Restart HDT after replacing the DLL during an update.
+If the plugin does not appear, right-click `TurnWarning.dll`, open `Properties`, and click `Unblock`. Restart HDT after replacing the DLL during an update.
 
 ## Compatibility
 
-- Hearthstone Deck Tracker 1.53.8
+- Hearthstone Deck Tracker 1.61+ (via [HDT-Plugin-Loader](https://github.com/numbereleven-a/HDT-Plugin-Loader)) and legacy HDT 1.53.8+
 - .NET Framework 4.7.2
 - Windows x64
 - Battlegrounds Solo and Duos
-
-The plugin was built and verified against HDT 1.53.8.
 
 ## Limitations
 
