@@ -406,10 +406,21 @@ namespace TurnWarning
 			Select(_pulseMode, settings.PulseMode);
 			Select(_position, settings.Position);
 			Select(_style, settings.Style);
-			_monitor.SelectedItem = _monitorChoices.FirstOrDefault(x =>
+			var selectedMonitor = _monitorChoices.FirstOrDefault(x =>
 				x.Mode == settings.MonitorMode
-				&& (x.Mode != NotificationMonitorMode.Specific || string.Equals(x.DeviceName, settings.MonitorDeviceName, StringComparison.OrdinalIgnoreCase)))
-				?? _monitorChoices[0];
+				&& (x.Mode != NotificationMonitorMode.Specific || string.Equals(x.DeviceName, settings.MonitorDeviceName, StringComparison.OrdinalIgnoreCase)));
+			if(selectedMonitor == null
+				&& settings.MonitorMode == NotificationMonitorMode.Specific
+				&& !string.IsNullOrWhiteSpace(settings.MonitorDeviceName))
+			{
+				selectedMonitor = new MonitorChoice(
+					$"Monitor: {settings.MonitorDeviceName} (disconnected)",
+					NotificationMonitorMode.Specific,
+					settings.MonitorDeviceName);
+				_monitorChoices.Add(selectedMonitor);
+				_monitor.Items.Refresh();
+			}
+			_monitor.SelectedItem = selectedMonitor ?? _monitorChoices[0];
 		}
 
 		private void ResetToDefaults()
@@ -442,14 +453,22 @@ namespace TurnWarning
 					return;
 				if(!await ValidateSoundAsync(settings))
 					return;
-				await NotificationServices.PreparePreviewSoundAsync(settings);
+				var prepared = await NotificationServices.PreparePreviewSoundAsync(settings, forceReload: true);
 				if(_closed)
 					return;
+				if(settings.PlaySound && !string.IsNullOrWhiteSpace(settings.SoundPath) && !prepared)
+				{
+					ValidationError("The selected WAV file could not be loaded for playback.");
+					return;
+				}
 				_preview(settings);
 			}
 			catch(Exception ex)
 			{
-				MessageBox.Show(this, "Could not test the notification: " + ex.Message, "Turn Warning", MessageBoxButton.OK, MessageBoxImage.Error);
+				if(!_closed)
+					MessageBox.Show(this, "Could not test the notification: " + ex.Message, "Turn Warning", MessageBoxButton.OK, MessageBoxImage.Error);
+				else
+					Log.Warn("TurnWarning: preview failed after settings closed (" + ex.GetType().Name + ").", "TurnWarning", string.Empty);
 			}
 			finally
 			{
@@ -478,7 +497,10 @@ namespace TurnWarning
 			}
 			catch(Exception ex)
 			{
-				MessageBox.Show(this, "Could not save settings: " + ex.Message, "Turn Warning", MessageBoxButton.OK, MessageBoxImage.Error);
+				if(!_closed)
+					MessageBox.Show(this, "Could not save settings: " + ex.Message, "Turn Warning", MessageBoxButton.OK, MessageBoxImage.Error);
+				else
+					Log.Warn("TurnWarning: save failed after settings closed (" + ex.GetType().Name + ").", "TurnWarning", string.Empty);
 			}
 			finally
 			{

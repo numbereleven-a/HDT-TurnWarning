@@ -180,16 +180,12 @@ namespace TurnWarning
 				_combatArmed = false;
 				_recruitBoundaryArmed = false;
 				_phase = TurnPhase.Recruit;
+				_combatNotificationArmed = true;
 
 				if(!wasArmed || turn <= 1 || turn == _lastProcessedTurn)
-				{
-					if(!isCombat)
-						_combatNotificationArmed = true;
 					return null;
-				}
 
 				_lastProcessedTurn = turn;
-				_combatNotificationArmed = true;
 				return new TurnToken(_session, turn);
 			}
 		}

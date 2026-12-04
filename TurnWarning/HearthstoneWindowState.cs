@@ -1,5 +1,5 @@
 using System;
-using System.Windows;
+using System.Runtime.InteropServices;
 using Hearthstone_Deck_Tracker;
 
 namespace TurnWarning
@@ -18,7 +18,8 @@ namespace TurnWarning
 		{
 			try
 			{
-				return User32.GetHearthstoneWindow();
+				var handle = User32.GetHearthstoneWindow();
+				return handle != IntPtr.Zero && User32.IsWindow(handle) ? handle : IntPtr.Zero;
 			}
 			catch
 			{
@@ -31,13 +32,15 @@ namespace TurnWarning
 			try
 			{
 				var handle = User32.GetHearthstoneWindow();
-				if(handle == IntPtr.Zero)
+				if(handle == IntPtr.Zero || !User32.IsWindow(handle))
 					return HearthstoneWindowStatus.Unknown;
 				if(User32.GetForegroundWindow() == handle)
 					return HearthstoneWindowStatus.Focused;
-				return User32.GetHearthstoneWindowState() == WindowState.Minimized
-					? HearthstoneWindowStatus.Minimized
-					: HearthstoneWindowStatus.Unfocused;
+				if(IsIconic(handle))
+					return HearthstoneWindowStatus.Minimized;
+				return User32.IsWindow(handle)
+					? HearthstoneWindowStatus.Unfocused
+					: HearthstoneWindowStatus.Unknown;
 			}
 			catch
 			{
@@ -48,5 +51,9 @@ namespace TurnWarning
 
 		public static bool IsAway(HearthstoneWindowStatus status)
 			=> status is HearthstoneWindowStatus.Unfocused or HearthstoneWindowStatus.Minimized;
+
+		[DllImport("user32.dll")]
+		[return: MarshalAs(UnmanagedType.Bool)]
+		private static extern bool IsIconic(IntPtr hWnd);
 	}
 }

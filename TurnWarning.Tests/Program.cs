@@ -13,6 +13,9 @@ namespace TurnWarning
 			Run("Settings cancellation prevents pending delivery", SettingsCancelDelivery);
 			Run("Delayed cancellation cannot remove a newer request", DelayedCancellation);
 			Run("CancelAll followed by Schedule closes prior window", CancelAllFollowedByScheduleClosesPriorWindow);
+			Run("CancelAll during validation blocks delivery and flash", CancelAllDuringValidationBlocksDelivery);
+			Run("CloseTestWindow stops test flash without stopping live flash", CloseTestWindowStopsTestFlashOnly);
+			Run("Focus return during delay cancels pending delivery", FocusReturnDuringDelayCancelsPendingDelivery);
 			Run("Combat -> Recruit creates one token", CombatToRecruitCreatesOneToken);
 			Run("Combat reset before event creates one token", CombatResetBeforeEventCreatesOneToken);
 			Run("Either event order suppresses duplicates", EitherEventOrderSuppressesDuplicates);
@@ -23,6 +26,7 @@ namespace TurnWarning
 			Run("Next combat allows next warning", NextCombatAllowsNextWarning);
 			Run("Attach during Recruit creates no historical warning", AttachDuringRecruitIsQuiet);
 			Run("Reconnect during Combat skips current boundary", ReconnectDuringCombatIsQuiet);
+			Run("Reconnect during Combat rearms future Combat after Recruit", ReconnectDuringCombatRearmsFutureCombat);
 			Run("Normal attach during Combat can warn at the future boundary", NormalAttachDuringCombatCanWarn);
 			Run("First shopping turn is suppressed", FirstTurnIsSuppressed);
 			Run("Game end invalidates pending token", GameEndInvalidatesPendingToken);
@@ -63,6 +67,7 @@ namespace TurnWarning
 			Run("Spoofed byte rate long WAV is rejected", SpoofedByteRateLongWavIsRejected);
 			Run("Non-PCM extensible WAV is rejected", NonPcmExtensibleWavIsRejected);
 			Run("Truncated WAV data is rejected", TruncatedWavDataIsRejected);
+			Run("Empty WAV data chunk is rejected", EmptyWavDataChunkIsRejected);
 			Run("Invalid WAV path is rejected without throwing", InvalidWavPathIsRejectedWithoutThrowing);
 			Run("Update repository validation is strict", UpdateRepositoryValidationIsStrict);
 			Run("Release tags accept supported version forms", ReleaseTagsAcceptSupportedForms);
@@ -133,6 +138,91 @@ namespace TurnWarning
 					"Rejected new schedule must not deliver after prior window was closed");
 			}
 			dispatcher.Drain();
+		}
+
+		private static void CancelAllDuringValidationBlocksDelivery()
+		{
+			var dispatcher = new System.Windows.Threading.Dispatcher();
+			var settings = new PluginSettings
+			{
+				StabilizationDelayMs = 0,
+				FlashMode = TaskbarFlashMode.UntilFocused
+			};
+			using(var coordinator = new TurnNotificationCoordinator(dispatcher, () => settings.Clone()))
+			{
+				var shownBefore = TurnWarningWindow.Shown;
+				var flashBefore = NotificationServices.FlashStartCount;
+				coordinator.Schedule(NotificationContent.ForTurn(settings, null), () =>
+				{
+					coordinator.CancelAll();
+					return true;
+				});
+				dispatcher.Drain();
+				System.Windows.Threading.DispatcherTimer.Advance();
+				dispatcher.Drain();
+				Assert(TurnWarningWindow.Shown == shownBefore,
+					"CancelAll triggered during validation must prevent showing the notification window");
+				Assert(NotificationServices.FlashStartCount == flashBefore,
+					"CancelAll triggered during validation must prevent starting taskbar flashing");
+			}
+			dispatcher.Drain();
+		}
+
+		private static void CloseTestWindowStopsTestFlashOnly()
+		{
+			var dispatcher = new System.Windows.Threading.Dispatcher();
+			var settings = new PluginSettings
+			{
+				StabilizationDelayMs = 0,
+				FlashMode = TaskbarFlashMode.UntilFocused
+			};
+			using(var coordinator = new TurnNotificationCoordinator(dispatcher, () => settings.Clone()))
+			{
+				var stopBefore = NotificationServices.FlashStopCount;
+				coordinator.ShowTest(settings);
+				dispatcher.Drain();
+				coordinator.CloseTestWindow();
+				dispatcher.Drain();
+				Assert(NotificationServices.FlashStopCount == stopBefore + 1,
+					"Closing a test preview should stop taskbar flashing started by the preview");
+
+				var stopAfterTest = NotificationServices.FlashStopCount;
+				coordinator.Schedule(NotificationContent.ForTurn(settings, null), () => true);
+				dispatcher.Drain();
+				System.Windows.Threading.DispatcherTimer.Advance();
+				coordinator.CloseTestWindow();
+				dispatcher.Drain();
+				Assert(NotificationServices.FlashStopCount == stopAfterTest,
+					"Closing test state must not stop taskbar flashing started by a live notification");
+			}
+			dispatcher.Drain();
+		}
+
+		private static void FocusReturnDuringDelayCancelsPendingDelivery()
+		{
+			var dispatcher = new System.Windows.Threading.Dispatcher();
+			var settings = new PluginSettings { StabilizationDelayMs = 500 };
+			HearthstoneWindowState.Status = HearthstoneWindowStatus.Unfocused;
+			try
+			{
+				using(var coordinator = new TurnNotificationCoordinator(dispatcher, () => settings.Clone()))
+				{
+					var shownBefore = TurnWarningWindow.Shown;
+					coordinator.Schedule(NotificationContent.ForTurn(settings, null), () => true);
+					dispatcher.Drain();
+					HearthstoneWindowState.Status = HearthstoneWindowStatus.Focused;
+					System.Windows.Threading.DispatcherTimer.Advance();
+					HearthstoneWindowState.Status = HearthstoneWindowStatus.Unfocused;
+					System.Windows.Threading.DispatcherTimer.Advance();
+					Assert(TurnWarningWindow.Shown == shownBefore,
+						"Returning focus during stabilization delay must cancel pending delivery");
+				}
+				dispatcher.Drain();
+			}
+			finally
+			{
+				HearthstoneWindowState.Status = HearthstoneWindowStatus.Unfocused;
+			}
 		}
 
 		private static void CombatToRecruitCreatesOneToken()
@@ -227,6 +317,16 @@ namespace TurnWarning
 			var tracker = new TurnBoundaryTracker();
 			tracker.Initialize(true, true, true, true);
 			Assert(tracker.OnPlayerTurnStarted(5, true, true, true) == null, "Replay boundary must be suppressed");
+		}
+
+		private static void ReconnectDuringCombatRearmsFutureCombat()
+		{
+			var tracker = new TurnBoundaryTracker();
+			tracker.Initialize(true, true, true, true);
+			Assert(tracker.OnPlayerTurnStarted(5, true, true, true) == null, "Reconnect boundary must stay quiet");
+			tracker.Observe(true, true, false);
+			Assert(tracker.Observe(true, true, true) == PhaseTransition.EnteredCombat, "Next battle should enter Combat");
+			Assert(tracker.OnCombatStarted() != null, "Next real Combat after Recruit should be armed");
 		}
 
 		private static void NormalAttachDuringCombatCanWarn()
@@ -460,8 +560,8 @@ namespace TurnWarning
 
 		private static void DisplayedVersionOmitsTrailingZeros()
 		{
-			Assert(new Version(1, 1).ToString() == "1.1", "Plugin API version should be displayed without trailing zeros");
-			Assert(new Version(1, 3, 1).ToString() == "1.3.1", "Patch versions should retain meaningful components");
+			Assert(VersionChecker.ToDisplayVersion(new Version(1, 1, 0, 0)) == "1.1", "Plugin API version should be displayed without trailing zeros");
+			Assert(VersionChecker.ToDisplayVersion(new Version(1, 4, 2, 0)) == "1.4.2", "Patch versions should retain meaningful components");
 		}
 
 		private static void CorruptSettingsFallBackToBackup()
@@ -719,6 +819,40 @@ namespace TurnWarning
 					stream.SetLength(stream.Length - 100);
 				Assert(!WavFileValidator.TryValidate(path, out var error) && error.Contains("truncated"),
 					"A WAV whose data chunk exceeds the file must be rejected");
+			}
+			finally
+			{
+				if(File.Exists(path))
+					File.Delete(path);
+			}
+		}
+
+		private static void EmptyWavDataChunkIsRejected()
+		{
+			var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".wav");
+			try
+			{
+				using(var stream = File.Create(path))
+				using(var writer = new BinaryWriter(stream))
+				{
+					writer.Write(System.Text.Encoding.ASCII.GetBytes("RIFF"));
+					writer.Write(52);
+					writer.Write(System.Text.Encoding.ASCII.GetBytes("WAVEfmt "));
+					writer.Write(16);
+					writer.Write((short)1);
+					writer.Write((short)1);
+					writer.Write(8000);
+					writer.Write(8000);
+					writer.Write((short)1);
+					writer.Write((short)8);
+					writer.Write(System.Text.Encoding.ASCII.GetBytes("JUNK"));
+					writer.Write(8);
+					writer.Write(new byte[8]);
+					writer.Write(System.Text.Encoding.ASCII.GetBytes("data"));
+					writer.Write(0);
+				}
+				Assert(!WavFileValidator.TryValidate(path, out var error) && error.Contains("valid audio data"),
+					"A WAV with an empty data chunk must be rejected");
 			}
 			finally
 			{

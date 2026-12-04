@@ -1,5 +1,5 @@
 using System;
-using System.Threading;
+using System.Diagnostics;
 using System.Windows.Threading;
 using Log = Hearthstone_Deck_Tracker.Utility.Logging.Log;
 
@@ -7,15 +7,21 @@ namespace TurnWarning
 {
 	internal sealed class TurnNotificationCoordinator : IDisposable
 	{
+		private readonly object _stateGate = new object();
 		private readonly Dispatcher _dispatcher;
 		private readonly Func<PluginSettings> _settingsProvider;
-		private int _generation;
-		private int _windowGeneration;
-		private int _testGeneration;
-		private int _disposed;
+		private int _pendingGeneration;
+		private long _eventSequence;
+		private long _lastCancelAllSequence;
+		private long _lastTestCancelSequence;
+		private long _latestTestSequence;
+		private bool _disposed;
 		private DispatcherTimer? _pendingTimer;
 		private TurnWarningWindow? _window;
 		private bool _windowIsTest;
+		private long _windowSequence;
+		private long _lastFlashSequence;
+		private bool _lastFlashWasTest;
 
 		public TurnNotificationCoordinator(
 			Dispatcher dispatcher,
@@ -27,104 +33,139 @@ namespace TurnWarning
 
 		public void Schedule(NotificationContent content, Func<bool> validate)
 		{
-			if(Volatile.Read(ref _disposed) != 0)
-				return;
-			CloseTestWindow();
-			var generation = Interlocked.Increment(ref _generation);
+			int pendingGeneration;
+			long sequence;
+			lock(_stateGate)
+			{
+				if(_disposed)
+					return;
+				pendingGeneration = ++_pendingGeneration;
+				sequence = ++_eventSequence;
+				_lastTestCancelSequence = sequence;
+			}
 			var settings = _settingsProvider();
-			TryBeginInvoke(() => ScheduleOnUi(content, validate, settings, generation));
+			TryBeginInvoke(() =>
+			{
+				CloseTestWindowOnUi(sequence);
+				ScheduleOnUi(content, validate, settings, pendingGeneration, sequence);
+			});
 		}
 
 		public void CancelPending()
 		{
-			if(Volatile.Read(ref _disposed) != 0)
-				return;
-			var generation = Interlocked.Increment(ref _generation);
+			int pendingGeneration;
+			lock(_stateGate)
+			{
+				if(_disposed)
+					return;
+				pendingGeneration = ++_pendingGeneration;
+			}
 			TryBeginInvoke(() =>
 			{
-				if(generation == Volatile.Read(ref _generation))
+				if(IsPendingGenerationCurrent(pendingGeneration))
 					CancelPendingOnUi();
 			});
 		}
 
 		public void CancelAll()
 		{
-			if(Volatile.Read(ref _disposed) != 0)
-				return;
-			var generation = Interlocked.Increment(ref _generation);
-			var windowGeneration = Interlocked.Increment(ref _windowGeneration);
-			var testGeneration = Interlocked.Increment(ref _testGeneration);
+			int pendingGeneration;
+			long cancelSequence;
+			lock(_stateGate)
+			{
+				if(_disposed)
+					return;
+				pendingGeneration = ++_pendingGeneration;
+				cancelSequence = ++_eventSequence;
+				_lastCancelAllSequence = cancelSequence;
+				_lastTestCancelSequence = cancelSequence;
+			}
 			TryBeginInvoke(() =>
 			{
-				if(generation == Volatile.Read(ref _generation))
+				if(IsPendingGenerationCurrent(pendingGeneration))
 					CancelPendingOnUi();
-				var closeWindow = _windowIsTest
-					? testGeneration == Volatile.Read(ref _testGeneration)
-					: windowGeneration == Volatile.Read(ref _windowGeneration);
-				if(closeWindow)
+				if(_window != null && _windowSequence < cancelSequence)
 					CloseCurrentWindowOnUi();
-				if(windowGeneration == Volatile.Read(ref _windowGeneration))
+				if(_lastFlashSequence > 0 && _lastFlashSequence < cancelSequence)
+				{
+					_lastFlashSequence = 0;
+					_lastFlashWasTest = false;
 					NotificationServices.StopHearthstoneFlash();
+				}
 			});
 		}
 
 		public void CloseTestWindow()
 		{
-			var testGeneration = Interlocked.Increment(ref _testGeneration);
-			if(Volatile.Read(ref _disposed) != 0)
-				return;
-			TryBeginInvoke(() =>
+			long cancelSequence;
+			lock(_stateGate)
 			{
-				if(_windowIsTest && testGeneration == Volatile.Read(ref _testGeneration))
-					CloseCurrentWindowOnUi();
-			});
+				cancelSequence = ++_eventSequence;
+				_lastTestCancelSequence = cancelSequence;
+				if(_disposed)
+					return;
+			}
+			TryBeginInvoke(() => CloseTestWindowOnUi(cancelSequence));
 		}
 
 		public void ShowTest(PluginSettings settings)
 		{
-			if(Volatile.Read(ref _disposed) != 0)
-				return;
+			long sequence;
+			lock(_stateGate)
+			{
+				if(_disposed)
+					return;
+				sequence = ++_eventSequence;
+				_latestTestSequence = sequence;
+			}
 			var snapshot = settings.Clone();
 			snapshot.Normalize();
-			var testGeneration = Interlocked.Increment(ref _testGeneration);
 			var content = NotificationContent.ForTurn(snapshot,
 				snapshot.ShowCombatResult ? new CombatResultSummary(CombatOutcome.Win, 8) : null);
 			TryBeginInvoke(() =>
 			{
-				if(testGeneration == Volatile.Read(ref _testGeneration))
-					Deliver(snapshot, content, true);
+				if(CanDeliverTest(sequence))
+					Deliver(snapshot, content, isTest: true, sequence: sequence, pendingGeneration: 0);
 			});
 		}
 
-		private void ScheduleOnUi(NotificationContent content, Func<bool> validate, PluginSettings settings, int generation)
+		private void ScheduleOnUi(
+			NotificationContent content,
+			Func<bool> validate,
+			PluginSettings settings,
+			int pendingGeneration,
+			long sequence)
 		{
-			if(Volatile.Read(ref _disposed) != 0 || generation != Volatile.Read(ref _generation))
+			if(!CanDeliverPending(pendingGeneration, sequence))
 				return;
 			CancelPendingOnUi();
-			var deadline = DateTime.UtcNow.AddMilliseconds(settings.StabilizationDelayMs);
-			_pendingTimer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher)
+			var startedTimestamp = Stopwatch.GetTimestamp();
+			var delayMs = settings.StabilizationDelayMs;
+			var intervalMs = delayMs <= 0 ? 1 : Math.Min(100, delayMs);
+			var timer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher)
 			{
-				Interval = TimeSpan.FromMilliseconds(100)
+				Interval = TimeSpan.FromMilliseconds(intervalMs)
 			};
-			_pendingTimer.Tick += (_, _) =>
+			_pendingTimer = timer;
+			timer.Tick += (_, _) =>
 			{
-				if(Volatile.Read(ref _disposed) != 0 || generation != Volatile.Read(ref _generation))
+				if(!CanDeliverPending(pendingGeneration, sequence))
 				{
-					CancelPendingOnUi();
+					StopTimerOnUi(timer);
 					return;
 				}
 				if(HearthstoneWindowState.GetStatus() == HearthstoneWindowStatus.Focused)
 				{
-					CancelPendingOnUi();
+					StopTimerOnUi(timer);
 					return;
 				}
-				if(DateTime.UtcNow < deadline)
+				if(delayMs > 0 && ElapsedMilliseconds(startedTimestamp) < delayMs)
 					return;
-				CancelPendingOnUi();
+				StopTimerOnUi(timer);
 				try
 				{
-					if(validate())
-						Deliver(settings, content, false);
+					if(CanDeliverPending(pendingGeneration, sequence) && validate())
+						Deliver(settings, content, isTest: false, sequence: sequence, pendingGeneration: pendingGeneration);
 				}
 				catch(Exception ex)
 				{
@@ -134,18 +175,29 @@ namespace TurnWarning
 						string.Empty);
 				}
 			};
-			_pendingTimer.Start();
+			timer.Start();
 		}
 
-		private void Deliver(PluginSettings settings, NotificationContent content, bool isTest)
+		private void Deliver(
+			PluginSettings settings,
+			NotificationContent content,
+			bool isTest,
+			long sequence,
+			int pendingGeneration)
 		{
-			if(Volatile.Read(ref _disposed) != 0)
+			if(!CanDeliver(isTest, pendingGeneration, sequence))
 				return;
 			if(!isTest && !HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus()))
 				return;
-			Interlocked.Increment(ref _windowGeneration);
+			if(!CanDeliver(isTest, pendingGeneration, sequence))
+				return;
 			CloseCurrentWindowOnUi();
-			NotificationServices.FlashHearthstone(settings.FlashMode);
+			if(settings.FlashMode != TaskbarFlashMode.None)
+			{
+				_lastFlashSequence = sequence;
+				_lastFlashWasTest = isTest;
+				NotificationServices.FlashHearthstone(settings.FlashMode);
+			}
 			if(isTest)
 				NotificationServices.PlayPreviewSound(settings);
 			else
@@ -155,15 +207,37 @@ namespace TurnWarning
 			var window = new TurnWarningWindow(settings, content, isTest);
 			_window = window;
 			_windowIsTest = isTest;
+			_windowSequence = sequence;
 			window.Closed += (_, _) =>
 			{
 				if(ReferenceEquals(_window, window))
 				{
 					_window = null;
 					_windowIsTest = false;
+					_windowSequence = 0;
 				}
 			};
 			window.Show();
+		}
+
+		private void CloseTestWindowOnUi(long cancelSequence)
+		{
+			if(_windowIsTest && _windowSequence < cancelSequence)
+				CloseCurrentWindowOnUi();
+			if(_lastFlashWasTest && _lastFlashSequence > 0 && _lastFlashSequence < cancelSequence)
+			{
+				_lastFlashSequence = 0;
+				_lastFlashWasTest = false;
+				NotificationServices.StopHearthstoneFlash();
+			}
+		}
+
+		private void StopTimerOnUi(DispatcherTimer timer)
+		{
+			if(ReferenceEquals(_pendingTimer, timer))
+				CancelPendingOnUi();
+			else
+				timer.Stop();
 		}
 
 		private void CancelPendingOnUi()
@@ -177,23 +251,61 @@ namespace TurnWarning
 			var window = _window;
 			_window = null;
 			_windowIsTest = false;
+			_windowSequence = 0;
 			window?.Close();
 		}
 
 		public void Dispose()
 		{
-			if(Interlocked.Exchange(ref _disposed, 1) != 0)
-				return;
-			Interlocked.Increment(ref _generation);
-			Interlocked.Increment(ref _windowGeneration);
-			Interlocked.Increment(ref _testGeneration);
+			lock(_stateGate)
+			{
+				if(_disposed)
+					return;
+				_disposed = true;
+				_pendingGeneration++;
+				var cancelSequence = ++_eventSequence;
+				_lastCancelAllSequence = cancelSequence;
+				_lastTestCancelSequence = cancelSequence;
+			}
 			NotificationServices.ClearPreviewSound();
 			TryBeginInvoke(() =>
 			{
 				CancelPendingOnUi();
 				CloseCurrentWindowOnUi();
+				_lastFlashSequence = 0;
+				_lastFlashWasTest = false;
 			});
 		}
+
+		private bool IsPendingGenerationCurrent(int pendingGeneration)
+		{
+			lock(_stateGate)
+				return !_disposed && pendingGeneration == _pendingGeneration;
+		}
+
+		private bool CanDeliver(bool isTest, int pendingGeneration, long sequence)
+			=> isTest
+				? CanDeliverTest(sequence)
+				: CanDeliverPending(pendingGeneration, sequence);
+
+		private bool CanDeliverPending(int pendingGeneration, long sequence)
+		{
+			lock(_stateGate)
+				return !_disposed
+					&& pendingGeneration == _pendingGeneration
+					&& sequence > _lastCancelAllSequence;
+		}
+
+		private bool CanDeliverTest(long sequence)
+		{
+			lock(_stateGate)
+				return !_disposed
+					&& sequence == _latestTestSequence
+					&& sequence > _lastTestCancelSequence;
+		}
+
+		private static double ElapsedMilliseconds(long startedTimestamp)
+			=> (Stopwatch.GetTimestamp() - startedTimestamp) * 1000.0 / Stopwatch.Frequency;
 
 		private void TryBeginInvoke(Action action)
 		{

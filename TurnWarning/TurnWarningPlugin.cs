@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
@@ -12,6 +13,8 @@ namespace TurnWarning
 {
 	public sealed class TurnWarningPlugin : IPlugin
 	{
+		private static readonly long MatchFoundPollIntervalTicks = Stopwatch.Frequency / 4;
+		private static readonly long EntityRaceLogIntervalTicks = Stopwatch.Frequency * 30;
 		private readonly TurnBoundaryTracker _tracker = new TurnBoundaryTracker();
 		private readonly CombatResultTracker _combatResult = new CombatResultTracker();
 		private readonly MatchFoundRequestState _matchFound = new MatchFoundRequestState();
@@ -20,7 +23,8 @@ namespace TurnWarning
 		private volatile bool _enabled;
 		private int _initialRecruitHandled;
 		private int _spectatorSuppressionActive;
-		private long _nextMatchFoundPollTicks;
+		private long _nextMatchFoundPollTimestamp;
+		private long _lastEntityRaceLogTimestamp;
 		private PluginSettings _settings = new PluginSettings();
 		private TurnNotificationCoordinator? _notifications;
 		private SettingsWindow? _settingsWindow;
@@ -31,7 +35,7 @@ namespace TurnWarning
 			+ "GitHub: https://github.com/numbereleven-a/HDT-TurnWarning";
 		public string ButtonText => "Settings";
 		public string Author => "numbereleven-a";
-		public Version Version => new Version(1, 4, 1);
+		public Version Version => new Version(1, 4, 2);
 		public MenuItem MenuItem
 		{
 			get
@@ -46,7 +50,6 @@ namespace TurnWarning
 
 		public void OnLoad()
 		{
-			_enabled = true;
 			lock(_settingsGate)
 				_settings = SettingsStore.Load();
 			NotificationServices.PrepareSound(GetSettingsSnapshot());
@@ -64,10 +67,13 @@ namespace TurnWarning
 					isReconnect: game?.CurrentGameStats?.IsReconnect == true);
 				_combatResult.Reset();
 			}
+			_matchFound.End();
 			Volatile.Write(ref _initialRecruitHandled, game != null && !game.IsInMenu ? 1 : 0);
 			Volatile.Write(ref _spectatorSuppressionActive, 0);
-			Interlocked.Exchange(ref _nextMatchFoundPollTicks, 0);
+			Interlocked.Exchange(ref _nextMatchFoundPollTimestamp, 0);
+			Interlocked.Exchange(ref _lastEntityRaceLogTimestamp, 0);
 
+			_enabled = true;
 			GameEventBridge.Attach(this);
 		}
 
@@ -149,36 +155,44 @@ namespace TurnWarning
 			if(!_enabled)
 				return;
 			var game = HdtCore.Game;
-			if(game != null && game.CurrentGameMode == GameMode.Spectator)
-			{
-				if(Interlocked.Exchange(ref _spectatorSuppressionActive, 1) == 0)
-				{
-					_matchFound.CancelPending();
-					_notifications?.CancelAll();
-					lock(_phaseSyncGate)
-					{
-						_combatResult.Reset();
-						_tracker.Observe(false, false, false);
-					}
-				}
-				return;
-			}
-			Volatile.Write(ref _spectatorSuppressionActive, 0);
-			if(game != null)
-			{
-				var nowTicks = DateTime.UtcNow.Ticks;
-				var nextTicks = Interlocked.Read(ref _nextMatchFoundPollTicks);
-				if(nowTicks >= nextTicks)
-				{
-					Interlocked.Exchange(ref _nextMatchFoundPollTicks, nowTicks + TimeSpan.FromMilliseconds(250).Ticks);
-					TryHandlePendingMatchFound(game);
-				}
-			}
 			CombatToken? combatToken = null;
 			var enteredCombat = false;
-			lock(_phaseSyncGate)
+			try
 			{
-				enteredCombat = ObservePhaseLocked(game, out combatToken);
+				if(game != null && game.CurrentGameMode == GameMode.Spectator)
+				{
+					if(Interlocked.Exchange(ref _spectatorSuppressionActive, 1) == 0)
+					{
+						_matchFound.CancelPending();
+						_notifications?.CancelAll();
+						lock(_phaseSyncGate)
+						{
+							_combatResult.Reset();
+							_tracker.Observe(false, false, false);
+						}
+					}
+					return;
+				}
+				Volatile.Write(ref _spectatorSuppressionActive, 0);
+				if(game != null)
+				{
+					var now = Stopwatch.GetTimestamp();
+					var next = Interlocked.Read(ref _nextMatchFoundPollTimestamp);
+					if(now >= next)
+					{
+						Interlocked.Exchange(ref _nextMatchFoundPollTimestamp, now + MatchFoundPollIntervalTicks);
+						TryHandlePendingMatchFound(game);
+					}
+				}
+				lock(_phaseSyncGate)
+				{
+					enteredCombat = ObservePhaseLocked(game, out combatToken);
+				}
+			}
+			catch(InvalidOperationException)
+			{
+				LogEntityRaceThrottled();
+				return;
 			}
 			if(enteredCombat)
 				HandleEnteredCombat(combatToken);
@@ -197,7 +211,7 @@ namespace TurnWarning
 			}
 			Volatile.Write(ref _initialRecruitHandled, 0);
 			Volatile.Write(ref _spectatorSuppressionActive, 0);
-			Interlocked.Exchange(ref _nextMatchFoundPollTicks, 0);
+			Interlocked.Exchange(ref _nextMatchFoundPollTimestamp, 0);
 			var settings = GetSettingsSnapshot();
 			var shouldWait = game != null
 				&& settings.NotifyMatchFound
@@ -217,7 +231,7 @@ namespace TurnWarning
 			}
 			Volatile.Write(ref _initialRecruitHandled, 1);
 			Volatile.Write(ref _spectatorSuppressionActive, 0);
-			Interlocked.Exchange(ref _nextMatchFoundPollTicks, 0);
+			Interlocked.Exchange(ref _nextMatchFoundPollTimestamp, 0);
 			_matchFound.End();
 			_notifications?.CancelAll();
 			NotificationServices.StopHearthstoneFlash();
@@ -242,21 +256,31 @@ namespace TurnWarning
 				return;
 			}
 			var turnNumber = game.GetTurnNumber();
-			if(turnNumber <= 1 && game.IsBattlegroundsMatch
-				&& Interlocked.Exchange(ref _initialRecruitHandled, 1) == 0)
+			if(turnNumber <= 1 && game.IsBattlegroundsMatch)
 			{
-				if(game.CurrentGameStats?.IsReconnect == true
-					|| !HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus()))
-					return;
-				var matchGeneration = _matchFound.CurrentGeneration;
-				_notifications?.Schedule(
-					NotificationContent.ForInitialRecruit(),
-					() => ValidateInitialRecruit(matchGeneration));
+				_matchFound.CancelPending();
+				lock(_phaseSyncGate)
+				{
+					_tracker.OnPlayerTurnStarted(
+						turnNumber,
+						matchActive: !game.IsInMenu,
+						isBattlegrounds: game.IsBattlegroundsMatch,
+						isCombat: game.IsBattlegroundsCombatPhase);
+				}
+				if(Interlocked.Exchange(ref _initialRecruitHandled, 1) == 0)
+				{
+					if(game.CurrentGameStats?.IsReconnect == true
+						|| !HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus()))
+						return;
+					var matchGeneration = _matchFound.CurrentGeneration;
+					_notifications?.Schedule(
+						NotificationContent.ForInitialRecruit(),
+						() => ValidateInitialRecruit(matchGeneration));
+				}
 				return;
 			}
 			TurnToken? token;
 			CombatResultSummary? combatResult = null;
-			var isAway = false;
 			lock(_phaseSyncGate)
 			{
 				if(game.IsBattlegroundsCombatPhase)
@@ -267,15 +291,11 @@ namespace TurnWarning
 					isBattlegrounds: game.IsBattlegroundsMatch,
 					isCombat: game.IsBattlegroundsCombatPhase);
 				if(token != null)
-				{
-					// Focus loss is checked only at the turn boundary. Minimizing later in the
-					// same shopping phase therefore cannot create a warning.
-					isAway = HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus());
-					if(isAway)
-						combatResult = _combatResult.Complete();
-				}
+					combatResult = _combatResult.Complete();
 			}
-			if(token == null || !isAway)
+			// Focus loss is checked only at the turn boundary. Minimizing later in the
+			// same shopping phase therefore cannot create a warning.
+			if(token == null || !HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus()))
 				return;
 			var settings = GetSettingsSnapshot();
 			var content = NotificationContent.ForTurn(settings, combatResult);
@@ -319,18 +339,21 @@ namespace TurnWarning
 		{
 			if(!_enabled || !_matchFound.IsCurrent(matchGeneration))
 				return false;
-			var game = HdtCore.Game;
-			if(game == null || game.PlayerEntity?.IsCurrentPlayer != true)
-				return false;
-			return MatchFoundPolicy.CanDeliverInitialRecruit(
-				isBattlegrounds: game.IsBattlegroundsMatch,
-				isInMenu: game.IsInMenu,
-				isSpectator: game.CurrentGameMode == GameMode.Spectator,
-				isReconnect: game.CurrentGameStats?.IsReconnect == true,
-				heroPickingDone: game.IsBattlegroundsHeroPickingDone,
-				isCombat: game.IsBattlegroundsCombatPhase,
-				turnNumber: game.GetTurnNumber(),
-				isAway: HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus()));
+			return TryReadGame(() =>
+			{
+				var game = HdtCore.Game;
+				if(game == null || game.PlayerEntity?.IsCurrentPlayer != true)
+					return false;
+				return MatchFoundPolicy.CanDeliverInitialRecruit(
+					isBattlegrounds: game.IsBattlegroundsMatch,
+					isInMenu: game.IsInMenu,
+					isSpectator: game.CurrentGameMode == GameMode.Spectator,
+					isReconnect: game.CurrentGameStats?.IsReconnect == true,
+					heroPickingDone: game.IsBattlegroundsHeroPickingDone,
+					isCombat: game.IsBattlegroundsCombatPhase,
+					turnNumber: game.GetTurnNumber(),
+					isAway: HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus()));
+			});
 		}
 
 		internal void HandleEntityWillTakeDamage(PredamageInfo info)
@@ -370,8 +393,7 @@ namespace TurnWarning
 				isCombat: isCombat);
 			if(transition != PhaseTransition.EnteredCombat || game == null)
 				return false;
-			var opponentHero = game.Opponent?.Hero;
-			_combatResult.Begin(opponentHero != null && opponentHero.Health > 0);
+			_combatResult.Begin(TryIsOpponentHeroAlive(game));
 			combatToken = _tracker.OnCombatStarted();
 			return true;
 		}
@@ -394,57 +416,106 @@ namespace TurnWarning
 		{
 			if(!_enabled || !_matchFound.IsCurrent(matchGeneration))
 				return false;
-			var game = HdtCore.Game;
-			if(game == null || game.PlayerEntity == null)
-				return false;
-			return MatchFoundPolicy.CanDeliver(
-				enabled: GetSettingsSnapshot().NotifyMatchFound,
-				isBattlegrounds: game.IsBattlegroundsMatch,
-				isInMenu: game.IsInMenu,
-				isSpectator: game.CurrentGameMode == GameMode.Spectator,
-				isReconnect: game.CurrentGameStats?.IsReconnect == true,
-				heroPickingDone: game.IsBattlegroundsHeroPickingDone,
-				isAway: HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus()));
+			return TryReadGame(() =>
+			{
+				var game = HdtCore.Game;
+				if(game == null || game.PlayerEntity == null)
+					return false;
+				return MatchFoundPolicy.CanDeliver(
+					enabled: GetSettingsSnapshot().NotifyMatchFound,
+					isBattlegrounds: game.IsBattlegroundsMatch,
+					isInMenu: game.IsInMenu,
+					isSpectator: game.CurrentGameMode == GameMode.Spectator,
+					isReconnect: game.CurrentGameStats?.IsReconnect == true,
+					heroPickingDone: game.IsBattlegroundsHeroPickingDone,
+					isAway: HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus()));
+			});
 		}
 
 		private bool ValidatePendingTurn(TurnToken token)
 		{
 			if(!_enabled)
 				return false;
-			var game = HdtCore.Game;
-			if(game == null || game.CurrentGameMode == GameMode.Spectator
-				|| game.PlayerEntity?.IsCurrentPlayer != true)
-				return false;
-			if(!_tracker.IsCurrent(
-				token,
-				game.GetTurnNumber(),
-				matchActive: !game.IsInMenu,
-				isBattlegrounds: game.IsBattlegroundsMatch,
-				isCombat: game.IsBattlegroundsCombatPhase))
-				return false;
-			return HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus());
+			return TryReadGame(() =>
+			{
+				var game = HdtCore.Game;
+				if(game == null || game.CurrentGameMode == GameMode.Spectator
+					|| game.PlayerEntity?.IsCurrentPlayer != true)
+					return false;
+				if(!_tracker.IsCurrent(
+					token,
+					game.GetTurnNumber(),
+					matchActive: !game.IsInMenu,
+					isBattlegrounds: game.IsBattlegroundsMatch,
+					isCombat: game.IsBattlegroundsCombatPhase))
+					return false;
+				return HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus());
+			});
 		}
 
 		private bool ValidatePendingCombat(CombatToken token)
 		{
 			if(!_enabled)
 				return false;
-			var game = HdtCore.Game;
-			if(game == null)
-				return false;
-			if(!_tracker.IsCurrentCombat(
-				token,
-				matchActive: !game.IsInMenu,
-				isBattlegrounds: game.IsBattlegroundsMatch,
-				isCombat: game.IsBattlegroundsCombatPhase))
-				return false;
-			return CombatNotificationPolicy.CanDeliver(
-				enabled: GetSettingsSnapshot().NotifyCombatStarted,
-				matchActive: !game.IsInMenu,
-				isBattlegrounds: game.IsBattlegroundsMatch,
-				isSpectator: game.CurrentGameMode == GameMode.Spectator,
-				isCombat: game.IsBattlegroundsCombatPhase,
-				isAway: HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus()));
+			return TryReadGame(() =>
+			{
+				var game = HdtCore.Game;
+				if(game == null)
+					return false;
+				if(!_tracker.IsCurrentCombat(
+					token,
+					matchActive: !game.IsInMenu,
+					isBattlegrounds: game.IsBattlegroundsMatch,
+					isCombat: game.IsBattlegroundsCombatPhase))
+					return false;
+				return CombatNotificationPolicy.CanDeliver(
+					enabled: GetSettingsSnapshot().NotifyCombatStarted,
+					matchActive: !game.IsInMenu,
+					isBattlegrounds: game.IsBattlegroundsMatch,
+					isSpectator: game.CurrentGameMode == GameMode.Spectator,
+					isCombat: game.IsBattlegroundsCombatPhase,
+					isAway: HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus()));
+			});
+		}
+
+		private bool TryReadGame(Func<bool> predicate)
+		{
+			for(var attempt = 0; attempt < 2; attempt++)
+			{
+				try
+				{
+					return predicate();
+				}
+				catch(InvalidOperationException) when(attempt == 0)
+				{
+					Thread.Yield();
+				}
+				catch(InvalidOperationException)
+				{
+					LogEntityRaceThrottled();
+					return false;
+				}
+			}
+			return false;
+		}
+
+		private bool TryIsOpponentHeroAlive(Hearthstone_Deck_Tracker.Hearthstone.GameV2 game)
+		{
+			return TryReadGame(() =>
+			{
+				var opponentHero = game.Opponent?.Hero;
+				return opponentHero != null && opponentHero.Health > 0;
+			});
+		}
+
+		private void LogEntityRaceThrottled()
+		{
+			var now = Stopwatch.GetTimestamp();
+			var last = Interlocked.Read(ref _lastEntityRaceLogTimestamp);
+			if(last != 0 && now - last < EntityRaceLogIntervalTicks)
+				return;
+			if(Interlocked.CompareExchange(ref _lastEntityRaceLogTimestamp, now, last) == last)
+				Log.Warn("TurnWarning: skipped transient concurrent game-entity update.", "TurnWarning", string.Empty);
 		}
 
 		private PluginSettings GetSettingsSnapshot()
@@ -476,6 +547,8 @@ namespace TurnWarning
 				return;
 			if(_settingsWindow != null)
 			{
+				if(_settingsWindow.WindowState == WindowState.Minimized)
+					_settingsWindow.WindowState = WindowState.Normal;
 				_settingsWindow.Activate();
 				return;
 			}
@@ -495,7 +568,8 @@ namespace TurnWarning
 			}
 			window.Closed += (_, _) =>
 			{
-				_settingsWindow = null;
+				if(ReferenceEquals(_settingsWindow, window))
+					_settingsWindow = null;
 				_notifications?.CloseTestWindow();
 			};
 			_settingsWindow = window;

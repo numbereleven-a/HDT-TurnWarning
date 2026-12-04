@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Hearthstone_Deck_Tracker.API;
 using Hearthstone_Deck_Tracker.Enums;
@@ -9,6 +10,7 @@ namespace TurnWarning
 		private static TurnWarningPlugin? _target;
 		private static int _subscribed;
 
+		[MethodImpl(MethodImplOptions.NoInlining)]
 		public static void Attach(TurnWarningPlugin target)
 		{
 			Volatile.Write(ref _target, target);

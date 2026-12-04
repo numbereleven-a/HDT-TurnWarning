@@ -90,7 +90,7 @@ namespace TurnWarning
 					if(bitsPerSample != 8 && bitsPerSample != 16 && bitsPerSample != 24 && bitsPerSample != 32)
 						return Fail("The WAV file must use 8, 16, 24, or 32-bit PCM audio.", out error);
 					var computedByteRate = (long)sampleRate * channels * (bitsPerSample / 8);
-					if(byteRate == 0 || dataBytes < 0)
+					if(byteRate == 0 || dataBytes <= 0)
 						return Fail("The WAV file does not contain valid audio data.", out error);
 					if(dataBytes / (double)computedByteRate > MaxDurationSeconds)
 						return Fail("The WAV sound must not be longer than 10 seconds.", out error);

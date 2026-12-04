@@ -49,8 +49,8 @@ namespace TurnWarning
 				TryPlayFallbackSound();
 		}
 
-		public static Task<bool> PreparePreviewSoundAsync(PluginSettings settings)
-			=> PreviewSound.PrepareAsync(settings, forceReload: false);
+		public static Task<bool> PreparePreviewSoundAsync(PluginSettings settings, bool forceReload = false)
+			=> PreviewSound.PrepareAsync(settings, forceReload);
 
 		public static Task<bool> PrepareSoundAsync(PluginSettings settings, bool forceReload = false)
 			=> CustomSound.PrepareAsync(settings, forceReload);

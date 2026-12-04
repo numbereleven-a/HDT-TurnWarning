@@ -40,14 +40,17 @@ namespace TurnWarning
 	internal enum HearthstoneWindowStatus { Focused, Unfocused }
 	internal static class HearthstoneWindowState
 	{
-		public static HearthstoneWindowStatus GetStatus() => HearthstoneWindowStatus.Unfocused;
+		public static HearthstoneWindowStatus Status = HearthstoneWindowStatus.Unfocused;
+		public static HearthstoneWindowStatus GetStatus() => Status;
 		public static bool IsAway(HearthstoneWindowStatus status) => status == HearthstoneWindowStatus.Unfocused;
 	}
 	internal static class NotificationServices
 	{
+		public static int FlashStartCount;
+		public static int FlashStopCount;
 		public static void ClearPreviewSound() { }
-		public static void StopHearthstoneFlash() { }
-		public static void FlashHearthstone(TaskbarFlashMode mode) { }
+		public static void StopHearthstoneFlash() => FlashStopCount++;
+		public static void FlashHearthstone(TaskbarFlashMode mode) { if(mode != TaskbarFlashMode.None) FlashStartCount++; }
 		public static void PlayPreviewSound(PluginSettings settings) { }
 		public static void PlaySound(PluginSettings settings) { }
 	}

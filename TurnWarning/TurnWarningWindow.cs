@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
@@ -23,10 +24,11 @@ namespace TurnWarning
 		private readonly bool _isTest;
 		private readonly DispatcherTimer _closeTimer;
 		private DispatcherTimer? _focusTimer;
-		private DateTime? _focusedSince;
-		private DateTime? _unknownSince;
+		private long _focusedSinceTimestamp;
+		private long _unknownSinceTimestamp;
 		private bool _focusTransitionStarted;
-		private static readonly TimeSpan UnknownStatusGracePeriod = TimeSpan.FromSeconds(1);
+		private const double UnknownStatusGraceMs = 1000;
+		private const double FocusedDismissDelayMs = 1000;
 
 		public TurnWarningWindow(PluginSettings settings, NotificationContent content, bool isTest)
 		{
@@ -129,7 +131,7 @@ namespace TurnWarning
 
 				case CombatResultStyle.ColoredMarker:
 				{
-					var row = ResultRow(fontSize);
+					var row = ResultRow();
 					row.Children.Add(new Border
 					{
 						Width = 10,
@@ -152,7 +154,7 @@ namespace TurnWarning
 
 				case CombatResultStyle.ResultPanel:
 				{
-					var row = ResultRow(fontSize);
+					var row = ResultRow();
 					row.HorizontalAlignment = HorizontalAlignment.Stretch;
 					row.Children.Add(ResultText(label, color, fontSize));
 					row.Children.Add(ResultText("  " + detail, Brushes.White, fontSize));
@@ -169,7 +171,7 @@ namespace TurnWarning
 
 				case CombatResultStyle.TwoColumn:
 				{
-					var grid = new Grid { Margin = margin };
+					var grid = new Grid();
 					grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 					grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 					var outcome = ResultText(label.ToUpperInvariant(), color, fontSize);
@@ -183,13 +185,14 @@ namespace TurnWarning
 						BorderBrush = color,
 						BorderThickness = new Thickness(0, 1, 0, 0),
 						Padding = new Thickness(0, 7, 0, 0),
+						Margin = margin,
 						Child = grid
 					};
 				}
 
 				default:
 				{
-					var row = ResultRow(fontSize);
+					var row = ResultRow();
 					row.Margin = margin;
 					row.Children.Add(new Border
 					{
@@ -205,7 +208,7 @@ namespace TurnWarning
 			}
 		}
 
-		private static StackPanel ResultRow(double fontSize)
+		private static StackPanel ResultRow()
 			=> new StackPanel
 			{
 				Orientation = Orientation.Horizontal,
@@ -272,25 +275,30 @@ namespace TurnWarning
 			var status = HearthstoneWindowState.GetStatus();
 			if(status == HearthstoneWindowStatus.Unknown)
 			{
-				_unknownSince ??= DateTime.UtcNow;
-				if(!_isTest && DateTime.UtcNow - _unknownSince.Value >= UnknownStatusGracePeriod)
+				if(_unknownSinceTimestamp == 0)
+					_unknownSinceTimestamp = Stopwatch.GetTimestamp();
+				if(!_isTest && ElapsedMilliseconds(_unknownSinceTimestamp) >= UnknownStatusGraceMs)
 					Close();
 				else
-					_focusedSince = null;
+					_focusedSinceTimestamp = 0;
 				return;
 			}
-			_unknownSince = null;
+			_unknownSinceTimestamp = 0;
 			if(status != HearthstoneWindowStatus.Focused)
 			{
-				_focusedSince = null;
+				_focusedSinceTimestamp = 0;
 				return;
 			}
-			_focusedSince ??= DateTime.UtcNow;
-			if(DateTime.UtcNow - _focusedSince.Value >= TimeSpan.FromSeconds(1))
+			if(_focusedSinceTimestamp == 0)
+				_focusedSinceTimestamp = Stopwatch.GetTimestamp();
+			if(ElapsedMilliseconds(_focusedSinceTimestamp) >= FocusedDismissDelayMs)
 			{
 				FadeOutAndClose();
 			}
 		}
+
+		private static double ElapsedMilliseconds(long startedTimestamp)
+			=> (Stopwatch.GetTimestamp() - startedTimestamp) * 1000.0 / Stopwatch.Frequency;
 
 		private void StartPulseEffect()
 		{
@@ -350,7 +358,20 @@ namespace TurnWarning
 			{
 				var hearthstone = HearthstoneWindowState.GetMainWindowHandle();
 				if(hearthstone != IntPtr.Zero)
+				{
+					if(IsIconic(hearthstone))
+					{
+						var placement = new WindowPlacement { Length = Marshal.SizeOf(typeof(WindowPlacement)) };
+						if(GetWindowPlacement(hearthstone, ref placement))
+						{
+							var normal = placement.NormalPosition;
+							var width = Math.Max(1, normal.Right - normal.Left);
+							var height = Math.Max(1, normal.Bottom - normal.Top);
+							return Forms.Screen.FromRectangle(new System.Drawing.Rectangle(normal.Left, normal.Top, width, height));
+						}
+					}
 					return Forms.Screen.FromHandle(hearthstone);
+				}
 			}
 
 			if(settings.MonitorMode == NotificationMonitorMode.ActiveWindow)
@@ -397,10 +418,32 @@ namespace TurnWarning
 		}
 
 		[StructLayout(LayoutKind.Sequential)]
+		private struct NativePoint { public int X; public int Y; }
+
+		[StructLayout(LayoutKind.Sequential)]
 		private struct NativeRect { public int Left; public int Top; public int Right; public int Bottom; }
+
+		[StructLayout(LayoutKind.Sequential)]
+		private struct WindowPlacement
+		{
+			public int Length;
+			public int Flags;
+			public int ShowCmd;
+			public NativePoint MinPosition;
+			public NativePoint MaxPosition;
+			public NativeRect NormalPosition;
+		}
 
 		[DllImport("user32.dll")]
 		private static extern IntPtr GetForegroundWindow();
+
+		[DllImport("user32.dll")]
+		[return: MarshalAs(UnmanagedType.Bool)]
+		private static extern bool IsIconic(IntPtr hWnd);
+
+		[DllImport("user32.dll")]
+		[return: MarshalAs(UnmanagedType.Bool)]
+		private static extern bool GetWindowPlacement(IntPtr hWnd, ref WindowPlacement placement);
 
 		[DllImport("user32.dll")]
 		[return: MarshalAs(UnmanagedType.Bool)]
