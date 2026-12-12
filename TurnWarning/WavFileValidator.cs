@@ -9,15 +9,6 @@ namespace TurnWarning
 	{
 		public const long MaxFileBytes = 5L * 1024 * 1024;
 		public const double MaxDurationSeconds = 10;
-		private static readonly byte[] PcmSubFormatGuid =
-		{
-			0x01, 0x00, 0x00, 0x00,
-			0x00, 0x00,
-			0x10, 0x00,
-			0x80, 0x00,
-			0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71
-		};
-
 		public static bool TryValidate(string path, out string error)
 		{
 			error = string.Empty;
@@ -64,14 +55,6 @@ namespace TurnWarning
 							byteRate = reader.ReadUInt32();
 							reader.ReadUInt16();
 							bitsPerSample = reader.ReadUInt16();
-							if(format == 0xFFFE && chunkSize >= 40 && chunkEnd - stream.Position >= 24)
-							{
-								reader.ReadUInt16();
-								reader.ReadUInt16();
-								reader.ReadUInt32();
-								var subFormat = reader.ReadBytes(16);
-								format = IsPcmSubFormat(subFormat) ? (ushort)1 : (ushort)0;
-							}
 						}
 						else if(chunkId == "data")
 							dataBytes = chunkSize;
@@ -81,6 +64,8 @@ namespace TurnWarning
 							stream.Position++;
 					}
 
+					if(format == 0xFFFE)
+						return Fail("Extensible WAV is not supported. Export the sound as a standard PCM WAV file.", out error);
 					if(format != 1)
 						return Fail("Use an uncompressed PCM WAV file.", out error);
 					if(channels < 1 || channels > 2)
@@ -113,18 +98,6 @@ namespace TurnWarning
 			{
 				return Fail("The WAV file could not be read.", out error);
 			}
-		}
-
-		private static bool IsPcmSubFormat(byte[] subFormat)
-		{
-			if(subFormat.Length != PcmSubFormatGuid.Length)
-				return false;
-			for(var i = 0; i < PcmSubFormatGuid.Length; i++)
-			{
-				if(subFormat[i] != PcmSubFormatGuid[i])
-					return false;
-			}
-			return true;
 		}
 
 		private static string ReadFourCc(BinaryReader reader)

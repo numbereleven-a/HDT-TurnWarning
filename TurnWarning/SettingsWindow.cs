@@ -9,6 +9,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Forms = System.Windows.Forms;
 using Microsoft.Win32;
 using Log = Hearthstone_Deck_Tracker.Utility.Logging.Log;
@@ -42,11 +43,13 @@ namespace TurnWarning
 		{
 			VerticalAlignment = VerticalAlignment.Center,
 			Foreground = new SolidColorBrush(Color.FromRgb(41, 128, 72)),
-			Margin = new Thickness(16, 0, 16, 0)
+			TextWrapping = TextWrapping.Wrap,
+			Visibility = Visibility.Collapsed
 		};
 		private readonly List<MonitorChoice> _monitorChoices = new List<MonitorChoice>();
 		private readonly TextBlock _versionText = new TextBlock
 		{
+			TextWrapping = TextWrapping.Wrap,
 			VerticalAlignment = VerticalAlignment.Center,
 			Foreground = Brushes.DimGray
 		};
@@ -127,23 +130,25 @@ namespace TurnWarning
 		private UIElement BuildFooter()
 		{
 			var grid = new Grid { Margin = new Thickness(18, 10, 18, 12) };
-			grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+			grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+			grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 			grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 			grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
 			var versionPanel = new Grid
 			{
 				VerticalAlignment = VerticalAlignment.Center,
-				Width = 285
+				Margin = new Thickness(0, 0, 8, 0)
 			};
 			versionPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 			versionPanel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 			versionPanel.Children.Add(_checkUpdatesButton);
-			Grid.SetColumn(_versionText, 1);
-			versionPanel.Children.Add(_versionText);
+			var messages = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+			messages.Children.Add(_versionText);
+			messages.Children.Add(_status);
+			Grid.SetColumn(messages, 1);
+			versionPanel.Children.Add(messages);
 			grid.Children.Add(versionPanel);
-			Grid.SetColumn(_status, 1);
-			grid.Children.Add(_status);
 
 			var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
 			var test = NewButton("TEST NOTIFICATION", 145);
@@ -155,24 +160,35 @@ namespace TurnWarning
 			test.Click += (_, _) => Preview();
 			_testButton = test;
 
-			var ok = NewButton("OK", 72);
-			ok.Margin = new Thickness(10, 0, 0, 0);
+			var ok = NewButton("OK", 60);
 			ok.Click += (_, _) => Apply(closeAfterSave: true);
 			_okButton = ok;
-			var cancel = NewButton("Cancel", 82);
+			var cancel = NewButton("Cancel", 72);
 			cancel.Margin = new Thickness(8, 0, 0, 0);
 			cancel.Click += (_, _) => Close();
-			var apply = NewButton("Apply", 82);
+			var apply = NewButton("Apply", 72);
 			apply.Margin = new Thickness(8, 0, 0, 0);
 			apply.Click += (_, _) => Apply(closeAfterSave: false);
 			_applyButton = apply;
 
 			buttons.Children.Add(test);
+			buttons.Children.Add(BuildDonateButton());
 			buttons.Children.Add(ok);
 			buttons.Children.Add(cancel);
 			buttons.Children.Add(apply);
-			Grid.SetColumn(buttons, 2);
+			Grid.SetColumn(buttons, 1);
 			grid.Children.Add(buttons);
+			grid.SizeChanged += (_, e) =>
+			{
+				if(!e.WidthChanged)
+					return;
+				var compact = e.NewSize.Width < 660;
+				Grid.SetColumnSpan(versionPanel, compact ? 2 : 1);
+				Grid.SetRow(buttons, compact ? 1 : 0);
+				Grid.SetColumn(buttons, compact ? 0 : 1);
+				Grid.SetColumnSpan(buttons, compact ? 2 : 1);
+				buttons.Margin = new Thickness(0, compact ? 6 : 0, 0, 0);
+			};
 
 			return new Border
 			{
@@ -181,6 +197,42 @@ namespace TurnWarning
 				Background = new SolidColorBrush(Color.FromRgb(247, 247, 247)),
 				Child = grid
 			};
+		}
+
+		private Button BuildDonateButton()
+		{
+			var donateLabel = new StackPanel { Orientation = Orientation.Horizontal };
+			using(var stream = typeof(SettingsWindow).Assembly.GetManifestResourceStream("Coffee.png"))
+			{
+				var bitmap = BitmapFrame.Create(stream, BitmapCreateOptions.None, BitmapCacheOption.OnLoad);
+				// Clip the original screenshot to the cup and saucer.
+				var cup = new Image
+				{
+					Source = new CroppedBitmap(bitmap, new Int32Rect(20, 13, 28, 26)),
+					Width = 28, Height = 26,
+					Clip = Geometry.Parse("M7,4 Q7,-2 11,1 Q13,-1 15,1 Q19,-1 21,3 L24,5 C29,6 28,11 25,13 C34,26 -5,30 1,15 L4,12 L4,7 Q4,5 7,4 Z")
+				};
+				RenderOptions.SetBitmapScalingMode(cup, BitmapScalingMode.HighQuality);
+				donateLabel.Children.Add(new Viewbox { Child = cup, Height = 20, Margin = new Thickness(0, 0, 6, 0) });
+			}
+			donateLabel.Children.Add(new TextBlock { Text = "Donate", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+			var about = new Button
+			{
+				Content = donateLabel,
+				Padding = new Thickness(5, 0, 5, 0),
+				VerticalContentAlignment = VerticalAlignment.Center,
+				MinWidth = 112,
+				Height = 28,
+				Margin = new Thickness(10, 0, 16, 0)
+			};
+			about.Click += (sender, args) => new AboutWindow(this, _installedVersion).ShowDialog();
+			return about;
+		}
+
+		private void SetStatus(string text)
+		{
+			_status.Text = text;
+			_status.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 		}
 
 		private async void CheckForUpdates()
@@ -196,7 +248,7 @@ namespace TurnWarning
 			{
 				var repository = Environment.GetEnvironmentVariable("HDT_TURNWARNING_UPDATE_REPOSITORY");
 				if(string.IsNullOrWhiteSpace(repository))
-					repository = "numbereleven-a/HDT-TurnWarning";
+					repository = VersionChecker.DefaultRepository;
 				var token = Environment.GetEnvironmentVariable("HDT_TURNWARNING_UPDATE_TOKEN");
 				var result = await VersionChecker.CheckAsync(repository, token, _installedVersion, cancellation.Token);
 				if(_closed || cancellation.IsCancellationRequested)
@@ -245,25 +297,25 @@ namespace TurnWarning
 			{
 				ToolTip = "Open the latest release download page"
 			};
-			link.Click += (_, _) => OpenLatestRelease(repository);
+			link.Click += (_, _) => OpenPage("https://github.com/" + repository + "/releases/latest");
 			_versionText.Inlines.Add(link);
 			_versionText.ToolTip = "Click the update link to open the latest release download page.";
 		}
 
-		private static void OpenLatestRelease(string repository)
+		internal static void OpenPage(string url)
 		{
 			try
 			{
 				Process.Start(new ProcessStartInfo
 				{
-					FileName = "https://github.com/" + repository + "/releases/latest",
+					FileName = url,
 					UseShellExecute = true
 				});
 			}
 			catch(Exception ex)
 			{
 				Log.Warn(
-					"TurnWarning: release page could not be opened (" + ex.GetType().Name + ").",
+					"TurnWarning: page could not be opened (" + ex.GetType().Name + ").",
 					"TurnWarning",
 					string.Empty);
 			}
@@ -319,7 +371,7 @@ namespace TurnWarning
 			panel.Children.Add(Labeled(
 				"Custom WAV file",
 				soundRow,
-				"Custom audio supports uncompressed PCM WAV files up to 5 MB and 10 seconds. Leave the path empty to use the Windows system sound. If a custom sound is unavailable or still loading, the Windows system sound is used instead."));
+				"Use a standard PCM WAV file (not Extensible), up to 5 MB and 10 seconds. Leave the path empty to use the Windows system sound. If a custom sound is unavailable or still loading, the Windows system sound is used instead."));
 			return Group("Notification methods", panel);
 		}
 
@@ -426,7 +478,7 @@ namespace TurnWarning
 		private void ResetToDefaults()
 		{
 			LoadSettings(new PluginSettings());
-			_status.Text = "Defaults loaded. Click Apply or OK to save.";
+			SetStatus("Defaults loaded. Click Apply or OK to save.");
 		}
 
 		private void BrowseSound()
@@ -448,7 +500,7 @@ namespace TurnWarning
 			SetSoundOperationState(true);
 			try
 			{
-				_status.Text = string.Empty;
+				SetStatus(string.Empty);
 				if(!TryReadSettings(out var settings))
 					return;
 				if(!await ValidateSoundAsync(settings))
@@ -493,7 +545,7 @@ namespace TurnWarning
 				if(closeAfterSave)
 					Close();
 				else
-					_status.Text = "Settings applied.";
+					SetStatus("Settings applied.");
 			}
 			catch(Exception ex)
 			{
@@ -560,11 +612,11 @@ namespace TurnWarning
 		{
 			if(!settings.PlaySound || string.IsNullOrWhiteSpace(settings.SoundPath))
 				return true;
-			_status.Text = "Checking sound...";
+			SetStatus("Checking sound...");
 			var error = await Task.Run(() => ValidateSoundFile(settings.SoundPath));
 			if(_closed)
 				return false;
-			_status.Text = string.Empty;
+			SetStatus(string.Empty);
 			return error == null || ValidationError(error);
 		}
 
@@ -584,7 +636,7 @@ namespace TurnWarning
 
 		private bool ValidationError(string message)
 		{
-			_status.Text = string.Empty;
+			SetStatus(string.Empty);
 			MessageBox.Show(this, message, "Turn Warning", MessageBoxButton.OK, MessageBoxImage.Warning);
 			return false;
 		}

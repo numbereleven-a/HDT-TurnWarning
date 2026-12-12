@@ -22,6 +22,8 @@ namespace TurnWarning
 
 	internal static class VersionChecker
 	{
+		public const string DefaultRepository = "numbereleven-a/HDT-TurnWarning";
+
 		private static readonly HttpClient Client = new HttpClient
 		{
 			Timeout = TimeSpan.FromSeconds(15)

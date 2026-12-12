@@ -65,7 +65,7 @@ namespace TurnWarning
 			Run("Short PCM WAV passes validation", ShortPcmWavPassesValidation);
 			Run("Long PCM WAV is rejected", LongPcmWavIsRejected);
 			Run("Spoofed byte rate long WAV is rejected", SpoofedByteRateLongWavIsRejected);
-			Run("Non-PCM extensible WAV is rejected", NonPcmExtensibleWavIsRejected);
+			Run("Extensible WAV is rejected even with PCM audio", ExtensibleWavIsRejected);
 			Run("Truncated WAV data is rejected", TruncatedWavDataIsRejected);
 			Run("Empty WAV data chunk is rejected", EmptyWavDataChunkIsRejected);
 			Run("Invalid WAV path is rejected without throwing", InvalidWavPathIsRejectedWithoutThrowing);
@@ -793,11 +793,14 @@ namespace TurnWarning
 			}
 		}
 
-		private static void NonPcmExtensibleWavIsRejected()
+		private static void ExtensibleWavIsRejected()
 		{
 			var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".wav");
 			try
 			{
+				WriteExtensibleWav(path, 0x0001);
+				Assert(!WavFileValidator.TryValidate(path, out _),
+					"SoundPlayer cannot play extensible WAV even with a PCM SubFormat GUID");
 				WriteExtensibleWav(path, 0x0003);
 				Assert(!WavFileValidator.TryValidate(path, out _),
 					"An extensible WAV with a non-PCM SubFormat GUID must be rejected");

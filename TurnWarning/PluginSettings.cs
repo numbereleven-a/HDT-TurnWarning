@@ -154,7 +154,12 @@ namespace TurnWarning
 				var serializer = new XmlSerializer(typeof(PluginSettings));
 				using(var stream = File.OpenRead(path))
 				{
-					settings = serializer.Deserialize(stream) as PluginSettings ?? new PluginSettings();
+					if(!(serializer.Deserialize(stream) is PluginSettings loaded))
+					{
+						settings = null!;
+						return false;
+					}
+					settings = loaded;
 					settings.Normalize();
 					return true;
 				}
@@ -177,7 +182,7 @@ namespace TurnWarning
 				serializer.Serialize(stream, settings);
 
 			if(File.Exists(SettingsPath))
-				File.Replace(temporaryPath, SettingsPath, backupPath, true);
+				File.Replace(temporaryPath, SettingsPath, TryLoad(SettingsPath, out _) ? backupPath : null, true);
 			else
 				File.Move(temporaryPath, SettingsPath);
 		}

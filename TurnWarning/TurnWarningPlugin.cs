@@ -32,10 +32,11 @@ namespace TurnWarning
 
 		public string Name => "Turn Warning";
 		public string Description => "Warns when a Battlegrounds match or Recruit phase starts while Hearthstone is not focused.\n"
-			+ "GitHub: https://github.com/numbereleven-a/HDT-TurnWarning";
+			+ "GitHub: https://github.com/" + VersionChecker.DefaultRepository;
 		public string ButtonText => "Settings";
 		public string Author => "numbereleven-a";
-		public Version Version => new Version(1, 4, 2);
+		public Version Version { get; } = new Version(
+			VersionChecker.ToDisplayVersion(typeof(TurnWarningPlugin).Assembly.GetName().Version));
 		public MenuItem MenuItem
 		{
 			get
@@ -269,6 +270,7 @@ namespace TurnWarning
 				}
 				if(Interlocked.Exchange(ref _initialRecruitHandled, 1) == 0)
 				{
+					_notifications?.CancelAll();
 					if(game.CurrentGameStats?.IsReconnect == true
 						|| !HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus()))
 						return;
@@ -293,9 +295,12 @@ namespace TurnWarning
 				if(token != null)
 					combatResult = _combatResult.Complete();
 			}
+			if(token == null)
+				return;
+			_notifications?.CancelAll();
 			// Focus loss is checked only at the turn boundary. Minimizing later in the
 			// same shopping phase therefore cannot create a warning.
-			if(token == null || !HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus()))
+			if(!HearthstoneWindowState.IsAway(HearthstoneWindowState.GetStatus()))
 				return;
 			var settings = GetSettingsSnapshot();
 			var content = NotificationContent.ForTurn(settings, combatResult);
